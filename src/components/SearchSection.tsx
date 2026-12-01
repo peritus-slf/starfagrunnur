@@ -17,6 +17,12 @@ import {
   getRelated,
   getEscoOccupations,
 } from "@/lib/api";
+import {
+  MAX_QUERY_LENGTH,
+  exactIstarfCode,
+  readQueryParam,
+  urlWithQuery,
+} from "@/lib/deep-link";
 
 export default function SearchSection() {
   const [query, setQuery] = useState("");
@@ -41,7 +47,8 @@ export default function SearchSection() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleSearch = useCallback(async (q: string) => {
-    if (!q.trim()) {
+    // The API needs 2+ characters; a 1-digit bálkur code is opened directly instead (PER-2532).
+    if (q.trim().length < 2) {
       setResults([]);
       setTotalResults(0);
       setSearchError(null);
@@ -65,11 +72,18 @@ export default function SearchSection() {
 
   const handleInputChange = (value: string) => {
     setQuery(value);
+    // Keep the search in the address bar so it can be shared; replaceState, so no history entry per key.
+    window.history.replaceState(window.history.state, "", urlWithQuery(window.location.href, value));
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => handleSearch(value), 300);
   };
 
-  const handleSelect = useCallback(async (code: string, focusEscoTitle: string | null = null) => {
+  const handleSelect = useCallback(async (
+    code: string,
+    focusEscoTitle: string | null = null,
+    // From a deep link: an unknown code falls back to the normal no-results state, not an error.
+    onlyIfFound = false
+  ) => {
     setSelectedCode(code);
     setFocusedEscoTitle(focusEscoTitle);
     setLoadingDetail(true);
@@ -105,11 +119,32 @@ export default function SearchSection() {
       setRelated(relatedData);
       setEscoOccupations(escoData);
     } catch {
-      setDetailError("Villa kom upp við að sækja upplýsingar.");
+      if (onlyIfFound) {
+        setSelectedCode(null);
+      } else {
+        setDetailError("Villa kom upp við að sækja upplýsingar.");
+      }
     } finally {
       setLoadingDetail(false);
     }
   }, []);
+
+  // ?q=<term>#search (PER-2532, and the SearchAction in layout.tsx): fill the box, run the search, scroll here;
+  // an exact ÍSTARF21 code also opens its group. Once per page load (StrictMode runs effects twice in dev).
+  const deepLinked = useRef(false);
+  useEffect(() => {
+    if (deepLinked.current) return;
+    deepLinked.current = true;
+    const term = readQueryParam(window.location.search);
+    if (!term) return;
+    document.getElementById("search")?.scrollIntoView({ block: "start" });
+    const code = exactIstarfCode(term);
+    void (async () => {
+      setQuery(term);
+      await handleSearch(term);
+      if (code) await handleSelect(code, null, true);
+    })();
+  }, [handleSearch, handleSelect]);
 
   // Clean up debounce on unmount
   useEffect(() => {
@@ -155,6 +190,7 @@ export default function SearchSection() {
             type="text"
             value={query}
             onChange={(e) => handleInputChange(e.target.value)}
+            maxLength={MAX_QUERY_LENGTH}
             placeholder="Leita eftir starfsheiti eða kóða…"
             className="w-full border border-border-default bg-surface-raised py-3.5 pl-12 pr-4 font-body text-base text-text-primary placeholder:text-text-tertiary focus:border-amber focus:outline-none"
           />
@@ -510,7 +546,7 @@ export default function SearchSection() {
         )}
 
         {/* Empty state */}
-        {query && !searching && results.length === 0 && !searchError && (
+        {query && !searching && results.length === 0 && !searchError && !selectedCode && !loadingDetail && (
           <div className="border border-border-subtle bg-surface-raised px-8 py-12 text-center">
             <p className="text-sm text-text-tertiary">
               Engar niðurstöður fundust fyrir &ldquo;{query}&rdquo;
